@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How to Install Multiple .pkg Files at Once on Mac</title>
+<meta name="description" content="Install a folder of .pkg installers in one go on macOS: a Terminal loop with installer, a script that opens .dmg files too, and a faster app option.">
+<link rel="canonical" href="https://batchpkgmanager.com/guides/install-multiple-pkg-files-mac.html">
+<meta property="og:title" content="How to Install Multiple .pkg Files at Once on Mac">
+<meta property="og:description" content="Install a folder of .pkg installers in one go on macOS: a Terminal loop with installer, a script that opens .dmg files too, and a faster app option.">
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/guides/guides.css">
+<script src="/config.js"></script>
+<!-- Lemon Squeezy affiliate tracking: credits the affiliate when a visitor from an ?aff= link buys -->
+<script>window.lemonSqueezyAffiliateConfig = { store: "mactechaudio" };</script>
+<script src="https://lmsqueezy.com/affiliate.js" defer></script>
+</head>
+<body>
+<nav><div class="wrap"><a class="brand" href="/index.html"><img src="/icon.png" alt=""> Batch Pkg Manager</a>
+<div class="links"><a href="/index.html#features" class="hide-sm">Features</a><a href="/index.html#faq" class="hide-sm">FAQ</a><a class="btn primary small" data-href="buyURL" href="/index.html#pricing">Buy</a></div></div></nav>
+<main class="legal">
+<h1>How to Install Multiple .pkg Files at Once on Mac</h1>
+<div class="date">Updated December 18, 2026 · <a href="/guides/">All guides</a></div>
+
+<p>Double-clicking installers one at a time is fine for two or three. For a new Mac with thirty plug-in installers, or a stack of tools for every Mac in an office, it's slow: each package opens in Apple's Installer app and you click through it by hand. macOS already includes a command-line tool, <code>installer</code>, that can run packages back to back after a single password prompt. This guide shows how to use it safely, how to include installers that come inside .dmg disk images, and a faster way if you'd rather not script it.</p>
+
+<h2>The short answer</h2>
+<p>Put the .pkg files in one folder, open Terminal, and run:</p>
+<pre><code>cd ~/Downloads/Installers
+sudo zsh -c 'for p in *.pkg; do echo "==&gt; $p"; installer -pkg "$p" -target / || echo "FAILED: $p"; done'</code></pre>
+<p>You type your admin password once. Each package then installs onto your startup disk, one after another, and any that fail are flagged with "FAILED" so you can retry them. Read the next section before you run it on a folder you haven't checked.</p>
+
+<h2>Before you start: check what you're about to install</h2>
+<p>An installer package runs with administrator (root) privileges and can include its own scripts. A batch install deserves the same care as a single one, and more, because you won't see each screen.</p>
+<ul>
+<li><strong>Check the signature.</strong> <code>pkgutil --check-signature "Example.pkg"</code> shows whether the package is signed, the certificate chain, and whether the signature is trusted. The <code>installer</code> command will install an unsigned package without asking, so a "no signature" result here is your only warning.</li>
+<li><strong>See what's inside.</strong> <code>pkgutil --payload-files "Example.pkg"</code> lists the files in a flat package's payload. The paths are relative to the package's install location, which is often <code>/</code>.</li>
+<li><strong>Back up first.</strong> A recent Time Machine backup gives you a way back if something goes wrong.</li>
+<li><strong>Mind the order.</strong> If one installer depends on another (a licensing tool a plug-in needs, for example), install that one on its own first.</li>
+</ul>
+
+<h2>Method 1: Install every .pkg in a folder</h2>
+<p>Here's what each part of the one-line loop does:</p>
+<ul>
+<li><code>sudo zsh -c '…'</code> runs the whole loop as root. <code>installer</code> needs root to install software, and running the loop under one <code>sudo</code> means you authenticate once instead of once per package.</li>
+<li><code>for p in *.pkg</code> goes through every .pkg file in the current folder.</li>
+<li><code>installer -pkg "$p" -target /</code> installs one package onto the startup disk. The quotes keep file names with spaces intact.</li>
+<li><code>|| echo "FAILED: $p"</code> prints a line when a package fails, and the loop carries on with the next one.</li>
+</ul>
+<p>The <code>installer</code> tool writes its detailed log to <code>/var/log/install.log</code>. To watch it while the batch runs, open a second Terminal window and run <code>tail -f /var/log/install.log</code>.</p>
+
+<h3>Installing to another drive</h3>
+<p>Sample libraries often live on an external drive. To see which mounted volumes a package can install onto, run:</p>
+<pre><code>installer -volinfo -pkg "Library.pkg"</code></pre>
+<p>If your drive is listed, use its mount point as the target, for example <code>-target "/Volumes/Samples SSD"</code>. If it isn't listed, that package can't install there. Note that <code>-target</code> picks a volume, not a folder: the package writes to its own paths on that drive (such as <code>/Volumes/Samples SSD/Library/…</code>), which may not be where your music software looks. If you need a specific folder, use the vendor's own installer or library manager instead.</p>
+
+<h2>Method 2: A script that also opens .dmg and .iso files</h2>
+<p>Plug-in vendors often ship the .pkg inside a disk image, sometimes tucked in a subfolder. This script installs the loose packages in a folder and its subfolders, then mounts each .dmg or .iso it finds, installs the packages inside, and ejects it. Save it as <code>install-all.sh</code>:</p>
+<pre><code>#!/bin/zsh
+# install-all.sh: install every .pkg in a folder, including any inside .dmg or .iso images.
+# Usage:  sudo zsh install-all.sh ~/Downloads/Installers
+
+src=${1:?Usage: sudo zsh install-all.sh /path/to/folder}
+
+# List installer packages under a folder. Skips app bundles and "._" files,
+# and doesn't look inside bundle-style packages.
+find_pkgs() {
+  find "$1" \( -iname '*.app' -o -name '._*' \) -prune -o \
+       \( -iname '*.pkg' -o -iname '*.mpkg' \) -prune -print
+}
+
+install_pkgs_in() {
+  local p
+  while IFS= read -r p &lt;&amp;3; do
+    echo "==&gt; Installing: $p"
+    installer -pkg "$p" -target / || echo "FAILED: $p"
+  done 3&lt; &lt;(find_pkgs "$1")
+}
+
+# 1. Packages sitting in the folder
+install_pkgs_in "$src"
+
+# 2. Packages inside disk images
+while IFS= read -r img &lt;&amp;4; do
+  mnt=$(mktemp -d /tmp/pkgmount.XXXXXX)
+  echo "==&gt; Mounting: $img"
+  if hdiutil attach "$img" -nobrowse -readonly -mountpoint "$mnt"; then
+    if [[ -z "$(ls -A "$mnt")" ]]; then
+      echo "SKIPPED (already open? Eject it and run again): $img"
+    else
+      install_pkgs_in "$mnt"
+      hdiutil detach "$mnt"
+    fi
+  else
+    echo "FAILED to mount: $img"
+  fi
+  rmdir "$mnt" 2&gt;/dev/null
+done 4&lt; &lt;(find "$src" \( -iname '*.app' -o -iname '*.pkg' -o -iname '*.mpkg' -o -name '._*' \) -prune -o \
+              -type f \( -iname '*.dmg' -o -iname '*.iso' \) -print)
+
+echo "Done. Full details are in /var/log/install.log"</code></pre>
+<p>Then run it with the folder that holds your installers:</p>
+<pre><code>sudo zsh install-all.sh ~/Downloads/Installers</code></pre>
+<p>A few things to know about it:</p>
+<ul>
+<li><code>hdiutil attach -nobrowse -readonly -mountpoint</code> mounts each image read-only in a temporary folder, hidden from Finder. <code>hdiutil detach</code> ejects it when its packages are done.</li>
+<li>If a disk image is password-protected or shows a license agreement, the script can pause and wait for you in Terminal.</li>
+<li>Eject the disk images in Finder before you start. If one is already open, <code>hdiutil</code> reports it as attached without mounting it again, so the script prints SKIPPED for it.</li>
+<li>It skips app bundles, so it won't dig a package or disk image out of a vendor's installer app, and it doesn't look inside old bundle-style packages.</li>
+<li><code>-mountpoint</code> only works for images with a single volume. If an image fails to mount, open it in Finder and install from it by hand.</li>
+<li>It doesn't open .zip archives. Extract those first in Finder, or with <code>ditto -x -k "Plugin.zip" ~/Downloads/Installers/</code>. Extract any other archive format with your usual tool before you run the script.</li>
+<li>Packages install in the order <code>find</code> lists them, which isn't necessarily alphabetical.</li>
+</ul>
+
+<h2>Check that everything installed</h2>
+<p>Most packages leave a receipt when they install. These two commands read them:</p>
+<pre><code>pkgutil --pkgs | grep -i vendorname
+pkgutil --files com.vendor.pkg.example</code></pre>
+<p>The first lists installed package IDs, filtered by part of the vendor's name. The second lists the files and folders a given package installed. Both look at the startup disk; for packages you installed to another drive, add <code>--volume "/Volumes/Samples SSD"</code>. For anything the script flagged as FAILED, search the log: <code>grep -i error /var/log/install.log | tail -n 20</code>.</p>
+
+<h2>Where the Terminal method falls short</h2>
+<ul>
+<li><strong>Installer apps aren't packages.</strong> If a product ships as an "Install …" app or through a vendor's download manager, <code>installer</code> can't run it. You'll need to open it yourself.</li>
+<li><strong>Optional components.</strong> From the command line, a package installs its default choices. Changing them (skipping one plug-in format, say) means writing a choices file for <code>-applyChoiceChangesXML</code>; see <code>man installer</code>.</li>
+<li><strong>No preview.</strong> The loop doesn't tell you which packages are new, which are updates and which are already installed. It just runs each one.</li>
+<li><strong>Untrusted signatures.</strong> Packages signed with an untrusted or expired certificate need the <code>-allowUntrusted</code> flag. Only use it for a package from a source you trust, when you know why its certificate is failing.</li>
+</ul>
+
+<h2>The faster way: Batch Pkg Manager</h2>
+<p>Batch Pkg Manager is a Mac app we make that does all of this without a script. Drop in a folder of installers (.pkg, .dmg, .iso, .zip or .rar, even archives inside archives) and it unpacks and mounts them, finds every installer, and installs them all with one admin password and live progress.</p>
+<ul>
+<li><strong>Know before you install.</strong> Each package is tagged New, Update 1.2 → 1.3, Already installed or Older than installed, and you can see every file and folder it will write before anything happens.</li>
+<li><strong>Passwords asked once.</strong> Password-protected archives and disk images ask once. Opt in and the password is saved in your Mac's Keychain for next time.</li>
+<li><strong>Leaves nothing behind.</strong> Temporary files are deleted as soon as they're not needed, and a free-space check runs before it unpacks anything large.</li>
+<li><strong>Uninstall later, just as cleanly.</strong> Drop the same installers back in and it shows what's still on your Mac, then removes the files each package's receipt lists. <a href="/index.html#uninstall">See how uninstalling works</a>.</li>
+</ul>
+<div class="cta">
+<p>It's a universal app for Apple Silicon and Intel, signed and notarized by Apple, for <span data-cfg="minMacOS"></span>. The free preview opens all your installers and shows everything it finds. A license (<span data-cfg="price"></span>, pay once, no subscription) unlocks batch installing and uninstalling.</p>
+<div class="btns">
+<a class="btn primary" data-href="buyURL" href="/index.html#pricing">Buy — <span data-cfg="price"></span></a>
+<a class="btn ghost" data-href="downloadURL" href="/index.html#free">Download the free preview</a>
+</div>
+</div>
+
+<h2>FAQ</h2>
+<div class="faq">
+<h3>Can I select several .pkg files in Finder and open them together?</h3>
+<p>That opens them in Apple's Installer app, where you still go through each one yourself. To run them unattended, use the <code>installer</code> loop above or a batch installer.</p>
+<h3>Will it ask for my password for every package?</h3>
+<p>No. Running the whole loop or script with <code>sudo</code> authenticates once for the batch.</p>
+<h3>Is batch installing safe?</h3>
+<p>It's as safe as the packages you feed it. Check signatures with <code>pkgutil --check-signature</code>, install only from vendors you trust, and keep a backup.</p>
+<h3>How do IT admins install packages on many Macs?</h3>
+<p>For a fleet, use your MDM, or Apple Remote Desktop: its Manage &gt; Install Packages command copies all the selected packages to the target Macs, then installs them. See <a href="https://support.apple.com/guide/remote-desktop/apdda2d11c4/mac">Apple's Remote Desktop guide</a>.</p>
+<h3>How do I remove packages I installed this way?</h3>
+<p><code>pkgutil --files</code> followed by the package ID lists the files and folders a package installed, relative to the install location that <code>pkgutil --pkg-info</code> shows. The list includes shared folders such as Library, and it leaves out anything the package's scripts created, so never feed it straight into <code>rm</code>. Remove only the package's own items, by hand, then run <code>sudo pkgutil --forget</code> with the package ID to discard its receipt. Batch Pkg Manager can do this for you from the original installers.</p>
+</div>
+
+<h2>Further reading</h2>
+<p>Run <code>man installer</code>, <code>man hdiutil</code> and <code>man pkgutil</code> in Terminal for every option these tools support.</p>
+</main>
+<footer><div class="wrap"><div>© <span id="year"></span> <span data-cfg="company"></span> · <a data-href="email" href="#"><span data-cfg="email"></span></a></div>
+<div class="links"><a href="/terms.html">Terms</a><a href="/privacy.html">Privacy</a><a href="/refund.html">Refunds</a><a href="/guides/">Guides</a></div></div></footer>
+</body>
+</html>
